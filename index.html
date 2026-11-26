@@ -7,6 +7,17 @@
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,400;9..144,600;9..144,700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;700&display=swap" rel="stylesheet">
 <script src="https://open.spotify.com/embed/iframe-api/v1" async></script>
+<link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Montserrat:wght@400;700;900&family=Oswald:wght@500;700&family=Playfair+Display:wght@700&family=Syne:wght@700;800&display=swap" rel="stylesheet">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.1/fabric.min.js"></script>
+<style>
+  #cover-editor-box { display:flex; gap:16px; flex-wrap:wrap; background:var(--surface); padding:16px; border-radius:10px; border:1px solid var(--border); margin-top:14px; }
+  #cover-editor-box label { margin:0; font-size:11px; color:var(--text-dim); display:flex; flex-direction:column; gap:4px; }
+  #cover-editor-box label.inline { flex-direction:row; align-items:center; gap:5px; font-family:'Inter',sans-serif; font-size:12px; color:var(--text); cursor:pointer; }
+  #cover-editor-box input[type=number], #cover-editor-box select { padding:5px 7px; font-size:12px; }
+  #cover-editor-box input[type=color] { width:100%; height:26px; padding:0; border:1px solid var(--border); border-radius:4px; background:none; cursor:pointer; }
+  #cover-editor-box button { padding:6px 10px; font-size:12px; }
+  .canvas-container { border:1px solid var(--border); border-radius:8px; overflow:hidden; box-shadow:0 8px 24px rgba(0,0,0,0.45); }
+</style>
 <style>
   :root{
     --bg:#12141A;
@@ -908,12 +919,126 @@
           <button class="secondary sm hidden" type="button" id="coverApplyExistingBtn" title="Carica subito questa copertina sulla playlist selezionata">📤 Imposta su Playlist Esistente</button>
         </div>
 
-        <div id="coverPreviewWrap" class="hidden" style="margin-top:14px;">
-          <div style="display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap;">
-            <img id="coverPreviewImg" alt="Anteprima copertina" style="width:210px;height:210px;border-radius:8px;object-fit:cover;border:1px solid var(--border);box-shadow:0 8px 24px rgba(0,0,0,0.4);">
-            <div style="flex:1;min-width:200px;">
-              <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--amber);margin-bottom:4px;">PROMPT UTILIZZATO &amp; STATO</div>
-              <div id="coverPromptText" style="font-size:12.5px;color:var(--text-dim);white-space:pre-line;"></div>
+        <div id="coverPreviewWrap" class="hidden">
+          <div id="cover-editor-box">
+            <!-- Colonna Sinistra: Canvas Interattivo + Elementi + Livelli -->
+            <div style="display:flex;flex-direction:column;gap:8px;width:420px;max-width:100%;">
+              <canvas id="coverCanvas" width="420" height="420"></canvas>
+
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="amber" onclick="addTextLayer()">+ Testo</button>
+                <button type="button" class="secondary" onclick="addBadgeBox()">+ Box/Badge</button>
+                <button type="button" class="secondary" onclick="addAccentLine()">+ Linea</button>
+                <button type="button" class="secondary" onclick="addFrameBorder()">+ Cornice</button>
+                <button type="button" class="secondary" onclick="toggleBottomFade()">Sfuma Fondo</button>
+              </div>
+
+              <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                <button type="button" class="secondary" onclick="moveLayer(1)">↑ Avanti</button>
+                <button type="button" class="secondary" onclick="moveLayer(-1)">↓ Indietro</button>
+                <button type="button" class="secondary" onclick="duplicateSelected()">Duplica</button>
+                <button type="button" class="danger" onclick="deleteSelectedLayer()" style="margin-left:auto;">✕ Elimina</button>
+              </div>
+
+              <div style="font-size:11.5px;color:var(--text-dim);">
+                💡 Doppio clic sul testo per scrivere. Trascina gli angoli per ridimensionare (trasformazione libera) o la maniglia in alto per ruotare.
+              </div>
+            </div>
+
+            <!-- Colonna Destra: Controlli Stile, Ombre & Abbellimenti -->
+            <div style="flex:1;min-width:270px;display:flex;flex-direction:column;gap:10px;">
+              <div>
+                <div style="font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--amber);margin-bottom:5px;">PRESET RAPIDI TESTO</div>
+                <div style="display:flex;gap:6px;flex-wrap:wrap;">
+                  <button type="button" class="secondary" onclick="applyPreset('proShadow')">Ombra Pro</button>
+                  <button type="button" class="secondary" onclick="applyPreset('neon')">Neon Glow</button>
+                  <button type="button" class="secondary" onclick="applyPreset('gold')">Oro Sfumato</button>
+                  <button type="button" class="secondary" onclick="applyPreset('outline')">Solo Contorno</button>
+                </div>
+              </div>
+
+              <div style="display:grid;grid-template-columns:2fr 1fr 1fr;gap:6px;">
+                <label>Font
+                  <select id="txtFont" onchange="updateActiveObject()">
+                    <option value="Montserrat">Montserrat</option>
+                    <option value="Bebas Neue">Bebas Neue</option>
+                    <option value="Oswald">Oswald</option>
+                    <option value="Syne">Syne</option>
+                    <option value="Playfair Display">Playfair Display</option>
+                    <option value="Fraunces">Fraunces</option>
+                    <option value="Inter">Inter</option>
+                  </select>
+                </label>
+                <label>Dim.
+                  <input id="txtSize" type="number" value="48" min="10" max="220" oninput="updateActiveObject()">
+                </label>
+                <label>Rotaz. (°)
+                  <input id="txtAngle" type="number" value="0" min="-180" max="180" oninput="updateActiveObject()">
+                </label>
+              </div>
+
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px;">
+                <label>Spaziatura
+                  <input id="txtSpacing" type="range" min="-50" max="600" value="40" oninput="updateActiveObject()">
+                </label>
+                <label>Interlinea
+                  <input id="txtLineHeight" type="range" min="0.7" max="2.0" step="0.05" value="1.1" oninput="updateActiveObject()">
+                </label>
+                <label>Opacità
+                  <input id="objOpacity" type="range" min="0.05" max="1" step="0.05" value="1" oninput="updateActiveObject()">
+                </label>
+              </div>
+
+              <div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap;">
+                <label class="inline"><input id="txtBold" type="checkbox" checked onchange="updateActiveObject()" style="width:auto;"> Bold</label>
+                <label class="inline"><input id="txtItalic" type="checkbox" onchange="updateActiveObject()" style="width:auto;"> Italic</label>
+                <select id="txtAlign" onchange="updateActiveObject()" style="width:auto;">
+                  <option value="center">Centro</option>
+                  <option value="left">Sinistra</option>
+                  <option value="right">Destra</option>
+                </select>
+                <select id="objBlend" onchange="updateActiveObject()" title="Metodo di fusione" style="width:auto;margin-left:auto;">
+                  <option value="source-over">Fusione: Normale</option>
+                  <option value="screen">Scolora (Screen)</option>
+                  <option value="overlay">Sovrapponi (Overlay)</option>
+                  <option value="multiply">Moltiplica</option>
+                  <option value="difference">Differenza</option>
+                </select>
+              </div>
+
+              <hr style="border:none;border-top:1px solid var(--border);margin:2px 0;">
+
+              <div style="display:grid;grid-template-columns:1fr auto 1fr;gap:8px;align-items:center;">
+                <label>Colore 1<input id="txtColor" type="color" value="#ffffff" oninput="updateActiveObject()"></label>
+                <label class="inline" style="margin-top:14px;"><input id="gradOn" type="checkbox" onchange="updateActiveObject()" style="width:auto;"> Sfumatura</label>
+                <label>Colore 2<input id="txtColor2" type="color" value="#E3A73E" oninput="updateActiveObject()"></label>
+              </div>
+
+              <div style="display:grid;grid-template-columns:auto 54px 1fr;gap:8px;align-items:center;">
+                <label class="inline"><input id="strokeOn" type="checkbox" onchange="updateActiveObject()" style="width:auto;"> <strong>Contorno</strong></label>
+                <input id="strokeColor" type="color" value="#000000" oninput="updateActiveObject()">
+                <label>Spessore<input id="strokeWidth" type="range" min="0" max="14" step="0.5" value="2" oninput="updateActiveObject()"></label>
+              </div>
+
+              <hr style="border:none;border-top:1px solid var(--border);margin:2px 0;">
+
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
+                <label class="inline"><input id="txtShadowOn" type="checkbox" checked onchange="updateActiveObject()" style="width:auto;"> <strong>Ombra / Glow</strong></label>
+                <label style="flex-direction:row;align-items:center;gap:6px;">Opacità
+                  <input id="shAlpha" type="range" min="0" max="1" step="0.05" value="0.85" oninput="updateActiveObject()" style="width:90px;">
+                </label>
+              </div>
+              <div style="display:grid;grid-template-columns:1fr 1fr 1fr 1fr;gap:6px;">
+                <label>Colore<input id="shColor" type="color" value="#000000" oninput="updateActiveObject()"></label>
+                <label>Blur<input id="shBlur" type="number" value="14" min="0" max="80" oninput="updateActiveObject()"></label>
+                <label>Offset X<input id="shX" type="number" value="3" min="-60" max="60" oninput="updateActiveObject()"></label>
+                <label>Offset Y<input id="shY" type="number" value="4" min="-60" max="60" oninput="updateActiveObject()"></label>
+              </div>
+
+              <div style="margin-top:4px;padding-top:8px;border-top:1px solid var(--border);">
+                <div style="font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--amber);margin-bottom:3px;">STATO &amp; PROMPT</div>
+                <div id="coverPromptText" style="font-size:11.5px;color:var(--text-dim);white-space:pre-line;"></div>
+              </div>
             </div>
           </div>
         </div>
@@ -3607,6 +3732,304 @@ function drawCover(img, size, title, overlayStyle){
   return c;
 }
 
+let coverState = null;
+const coverCanvas = new fabric.Canvas('coverCanvas', { preserveObjectStacking: true });
+let fadeOverlay = null;
+
+function hexToRgba(hex, alpha){
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function setCoverCanvasBackground(imageUrl){
+  return new Promise((resolve, reject) => {
+    fabric.Image.fromURL(imageUrl, function(img){
+      if(!img){ reject(new Error('Impossibile caricare l\'immagine sul canvas.')); return; }
+      const scale = Math.max(coverCanvas.width / img.width, coverCanvas.height / img.height);
+      img.set({
+        originX: 'center', originY: 'center',
+        left: coverCanvas.width / 2, top: coverCanvas.height / 2,
+        scaleX: scale, scaleY: scale
+      });
+      coverCanvas.setBackgroundImage(img, () => {
+        coverCanvas.renderAll();
+        resolve();
+      });
+    }, { crossOrigin: 'anonymous' });
+  });
+}
+
+window.addTextLayer = function(){
+  const defaultTxt = (getCurrentPlaylistName() || 'TITOLO PLAYLIST').toUpperCase();
+  const text = new fabric.IText(defaultTxt, {
+    left: coverCanvas.width / 2,
+    top: coverCanvas.height / 2,
+    originX: 'center', originY: 'center',
+    fontFamily: document.getElementById('txtFont').value,
+    fontSize: parseInt(document.getElementById('txtSize').value, 10) || 48,
+    fill: document.getElementById('txtColor').value,
+    fontWeight: document.getElementById('txtBold').checked ? 'bold' : 'normal',
+    fontStyle: document.getElementById('txtItalic').checked ? 'italic' : 'normal',
+    charSpacing: parseInt(document.getElementById('txtSpacing').value, 10) || 0,
+    lineHeight: parseFloat(document.getElementById('txtLineHeight').value) || 1.1,
+    textAlign: document.getElementById('txtAlign').value,
+    paintFirst: 'stroke',
+    cornerColor: '#4FBF9F', cornerSize: 9, transparentCorners: false, lockUniScaling: false
+  });
+  coverCanvas.add(text).setActiveObject(text);
+  updateActiveObject();
+};
+
+window.addBadgeBox = function(){
+  const box = new fabric.Rect({
+    left: coverCanvas.width / 2, top: coverCanvas.height / 2,
+    originX: 'center', originY: 'center',
+    width: 260, height: 70, rx: 10, ry: 10,
+    fill: '#000000', opacity: 0.65,
+    stroke: '#ffffff', strokeWidth: 2,
+    cornerColor: '#4FBF9F', cornerSize: 9, transparentCorners: false
+  });
+  coverCanvas.add(box).setActiveObject(box);
+  coverCanvas.renderAll();
+};
+
+window.addAccentLine = function(){
+  const line = new fabric.Rect({
+    left: coverCanvas.width / 2, top: coverCanvas.height / 2 + 45,
+    originX: 'center', originY: 'center',
+    width: 180, height: 4, rx: 2, ry: 2,
+    fill: '#E3A73E',
+    cornerColor: '#4FBF9F', cornerSize: 9, transparentCorners: false
+  });
+  coverCanvas.add(line).setActiveObject(line);
+  coverCanvas.renderAll();
+};
+
+window.addFrameBorder = function(){
+  const frame = new fabric.Rect({
+    left: coverCanvas.width / 2, top: coverCanvas.height / 2,
+    originX: 'center', originY: 'center',
+    width: coverCanvas.width - 36, height: coverCanvas.height - 36,
+    fill: 'transparent', stroke: '#ffffff', strokeWidth: 3, opacity: 0.85,
+    cornerColor: '#4FBF9F', cornerSize: 9, transparentCorners: false
+  });
+  coverCanvas.add(frame).setActiveObject(frame);
+  coverCanvas.renderAll();
+};
+
+window.toggleBottomFade = function(){
+  if(fadeOverlay){
+    coverCanvas.remove(fadeOverlay);
+    fadeOverlay = null;
+  } else {
+    fadeOverlay = new fabric.Rect({
+      left: 0, top: coverCanvas.height * 0.4,
+      width: coverCanvas.width, height: coverCanvas.height * 0.6,
+      selectable: false, evented: false,
+      fill: new fabric.Gradient({
+        type: 'linear', gradientUnits: 'percentage',
+        coords: { x1: 0, y1: 0, x2: 0, y2: 1 },
+        colorStops: [
+          { offset: 0, color: 'rgba(0,0,0,0)' },
+          { offset: 1, color: 'rgba(0,0,0,0.82)' }
+        ]
+      })
+    });
+    coverCanvas.add(fadeOverlay);
+    coverCanvas.sendToBack(fadeOverlay);
+  }
+  coverCanvas.renderAll();
+};
+
+window.updateActiveObject = function(){
+  const obj = coverCanvas.getActiveObject();
+  if(!obj) return;
+
+  const c1 = document.getElementById('txtColor').value;
+  const c2 = document.getElementById('txtColor2').value;
+  const fillVal = document.getElementById('gradOn').checked
+    ? new fabric.Gradient({
+        type: 'linear', gradientUnits: 'percentage',
+        coords: { x1: 0, y1: 0, x2: 1, y2: 1 },
+        colorStops: [{ offset: 0, color: c1 }, { offset: 1, color: c2 }]
+      })
+    : c1;
+
+  if(obj.fill !== 'transparent' || obj.type === 'i-text') obj.set('fill', fillVal);
+
+  obj.set({
+    angle: parseFloat(document.getElementById('txtAngle').value) || 0,
+    opacity: parseFloat(document.getElementById('objOpacity').value) || 1,
+    globalCompositeOperation: document.getElementById('objBlend').value,
+    stroke: document.getElementById('strokeOn').checked ? document.getElementById('strokeColor').value : null,
+    strokeWidth: document.getElementById('strokeOn').checked ? parseFloat(document.getElementById('strokeWidth').value) : 0,
+    paintFirst: 'stroke'
+  });
+
+  if(obj.type === 'i-text'){
+    obj.set({
+      fontFamily: document.getElementById('txtFont').value,
+      fontSize: parseInt(document.getElementById('txtSize').value, 10) || 40,
+      fontWeight: document.getElementById('txtBold').checked ? 'bold' : 'normal',
+      fontStyle: document.getElementById('txtItalic').checked ? 'italic' : 'normal',
+      charSpacing: parseInt(document.getElementById('txtSpacing').value, 10) || 0,
+      lineHeight: parseFloat(document.getElementById('txtLineHeight').value) || 1.1,
+      textAlign: document.getElementById('txtAlign').value
+    });
+  }
+
+  if(document.getElementById('txtShadowOn').checked){
+    const shRgba = hexToRgba(document.getElementById('shColor').value, parseFloat(document.getElementById('shAlpha').value));
+    obj.set('shadow', new fabric.Shadow({
+      color: shRgba,
+      blur: parseInt(document.getElementById('shBlur').value, 10) || 0,
+      offsetX: parseInt(document.getElementById('shX').value, 10) || 0,
+      offsetY: parseInt(document.getElementById('shY').value, 10) || 0
+    }));
+  } else {
+    obj.set('shadow', null);
+  }
+  coverCanvas.renderAll();
+};
+
+window.applyPreset = function(name){
+  const obj = coverCanvas.getActiveObject();
+  if(!obj) return;
+  if(name === 'proShadow'){
+    document.getElementById('gradOn').checked = false;
+    document.getElementById('txtColor').value = '#ffffff';
+    document.getElementById('strokeOn').checked = false;
+    document.getElementById('txtShadowOn').checked = true;
+    document.getElementById('shColor').value = '#000000';
+    document.getElementById('shAlpha').value = 0.85;
+    document.getElementById('shBlur').value = 18;
+    document.getElementById('shX').value = 0;
+    document.getElementById('shY').value = 6;
+  } else if(name === 'neon'){
+    document.getElementById('gradOn').checked = false;
+    document.getElementById('txtColor').value = '#e0f2fe';
+    document.getElementById('strokeOn').checked = true;
+    document.getElementById('strokeColor').value = '#38bdf8';
+    document.getElementById('strokeWidth').value = 2;
+    document.getElementById('txtShadowOn').checked = true;
+    document.getElementById('shColor').value = '#0ea5e9';
+    document.getElementById('shAlpha').value = 1;
+    document.getElementById('shBlur').value = 28;
+    document.getElementById('shX').value = 0;
+    document.getElementById('shY').value = 0;
+  } else if(name === 'gold'){
+    document.getElementById('gradOn').checked = true;
+    document.getElementById('txtColor').value = '#fef08a';
+    document.getElementById('txtColor2').value = '#b45309';
+    document.getElementById('strokeOn').checked = false;
+    document.getElementById('txtShadowOn').checked = true;
+    document.getElementById('shColor').value = '#000000';
+    document.getElementById('shAlpha').value = 0.9;
+    document.getElementById('shBlur').value = 14;
+    document.getElementById('shX').value = 2;
+    document.getElementById('shY').value = 4;
+  } else if(name === 'outline'){
+    obj.set('fill', 'transparent');
+    document.getElementById('gradOn').checked = false;
+    document.getElementById('strokeOn').checked = true;
+    document.getElementById('strokeColor').value = '#ffffff';
+    document.getElementById('strokeWidth').value = 2.5;
+    document.getElementById('txtShadowOn').checked = true;
+    document.getElementById('shBlur').value = 10;
+    coverCanvas.renderAll();
+    return;
+  }
+  updateActiveObject();
+};
+
+window.moveLayer = function(dir){
+  const obj = coverCanvas.getActiveObject();
+  if(!obj) return;
+  if(dir > 0) coverCanvas.bringForward(obj);
+  else {
+    coverCanvas.sendBackwards(obj);
+    if(fadeOverlay) coverCanvas.sendToBack(fadeOverlay);
+  }
+  coverCanvas.renderAll();
+};
+
+window.duplicateSelected = function(){
+  const obj = coverCanvas.getActiveObject();
+  if(!obj) return;
+  obj.clone(function(cloned){
+    cloned.set({ left: obj.left + 15, top: obj.top + 15 });
+    coverCanvas.add(cloned).setActiveObject(cloned);
+    coverCanvas.renderAll();
+  });
+};
+
+window.deleteSelectedLayer = function(){
+  const obj = coverCanvas.getActiveObject();
+  if(obj){ coverCanvas.remove(obj); coverCanvas.renderAll(); }
+};
+
+document.addEventListener('keydown', (e) => {
+  if(e.key !== 'Delete') return;
+  const tag = (document.activeElement?.tagName || '').toLowerCase();
+  if(tag === 'input' || tag === 'textarea' || tag === 'select') return;
+  const obj = coverCanvas.getActiveObject();
+  if(obj && !obj.isEditing){
+    coverCanvas.remove(obj);
+    coverCanvas.renderAll();
+  }
+});
+
+function syncEditorControls(e){
+  const obj = e.selected ? e.selected[0] : coverCanvas.getActiveObject();
+  if(!obj) return;
+  document.getElementById('txtAngle').value = Math.round(obj.angle || 0);
+  document.getElementById('objOpacity').value = obj.opacity ?? 1;
+  document.getElementById('objBlend').value = obj.globalCompositeOperation || 'source-over';
+  document.getElementById('strokeOn').checked = Boolean(obj.stroke && obj.strokeWidth > 0);
+  if(obj.stroke) document.getElementById('strokeColor').value = obj.stroke;
+  if(obj.strokeWidth) document.getElementById('strokeWidth').value = obj.strokeWidth;
+  if(obj.type === 'i-text'){
+    document.getElementById('txtFont').value = obj.fontFamily;
+    document.getElementById('txtSize').value = obj.fontSize;
+    document.getElementById('txtBold').checked = obj.fontWeight === 'bold';
+    document.getElementById('txtItalic').checked = obj.fontStyle === 'italic';
+    document.getElementById('txtSpacing').value = obj.charSpacing || 0;
+    document.getElementById('txtLineHeight').value = obj.lineHeight || 1.1;
+    document.getElementById('txtAlign').value = obj.textAlign || 'center';
+  }
+}
+coverCanvas.on('selection:created', syncEditorControls);
+coverCanvas.on('selection:updated', syncEditorControls);
+coverCanvas.on('object:rotating', () => {
+  const obj = coverCanvas.getActiveObject();
+  if(obj) document.getElementById('txtAngle').value = Math.round(obj.angle || 0);
+});
+
+function exportCanvasHD(){
+  coverCanvas.discardActiveObject().renderAll();
+  return coverCanvas.toDataURL({
+    format: 'jpeg',
+    quality: 0.94,
+    multiplier: 1024 / coverCanvas.width
+  });
+}
+
+function exportCanvasForSpotify(){
+  coverCanvas.discardActiveObject().renderAll();
+  let b64 = '';
+  for(const [size, q] of [[640, 0.85], [640, 0.72], [640, 0.58], [512, 0.65], [512, 0.5]]){
+    b64 = coverCanvas.toDataURL({
+      format: 'jpeg',
+      quality: q,
+      multiplier: size / coverCanvas.width
+    }).split(',')[1];
+    if(b64.length <= 240000) break;
+  }
+  return b64;
+}
+
 async function makeCover(forceNewPrompt = false){
   const name = getCurrentPlaylistName();
   const customPromptEl = document.getElementById('coverCustomPrompt');
@@ -3619,14 +4042,12 @@ async function makeCover(forceNewPrompt = false){
   const overlayStyle = document.getElementById('coverOverlayStyle').value;
   const img = await loadImg(await generateCoverSrc(prompt));
   const title = overlayStyle !== 'none' ? name : '';
-  const hd = drawCover(img, 1024, title, overlayStyle).toDataURL('image/jpeg', 0.95);
-  let b64 = '';
-  for(const [s, q] of [[640, 0.85], [640, 0.7], [640, 0.55], [512, 0.6], [512, 0.45]]){
-    b64 = drawCover(img, s, title, overlayStyle).toDataURL('image/jpeg', q).split(',')[1];
-    if(b64.length <= 240000) break;
-  }
-  coverState = { name, prompt, hd, b64, title, overlayStyle };
-  document.getElementById('coverPreviewImg').src = hd;
+  const baseDataUrl = drawCover(img, 1024, title, overlayStyle).toDataURL('image/jpeg', 0.95);
+
+  await setCoverCanvasBackground(baseDataUrl);
+  const b64 = exportCanvasForSpotify();
+
+  coverState = { name, prompt, hd: baseDataUrl, b64, title, overlayStyle };
   document.getElementById('coverPromptText').textContent = `Motore: ${document.getElementById('coverProvider').value.toUpperCase()} — Peso JPEG Spotify: ${Math.round(b64.length * 0.75 / 1024)} KB (Max 256 KB).\nPrompt: ${prompt}`;
   document.getElementById('coverPreviewWrap').classList.remove('hidden');
   document.getElementById('coverDownloadBtn').classList.remove('hidden');
@@ -3635,9 +4056,10 @@ async function makeCover(forceNewPrompt = false){
 }
 
 async function uploadPlaylistCover(playlistId){
+  const freshB64 = exportCanvasForSpotify();
   try{
     await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}/images`, {
-      method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: coverState.b64
+      method: 'PUT', headers: { 'Content-Type': 'image/jpeg' }, body: freshB64
     });
   }catch(err){
     if(/\((401|403)\)/.test(err.message)) throw new Error('permesso immagini mancante: premi "Disconnetti", poi riconnettiti a Spotify e accetta il nuovo permesso.');
@@ -3661,7 +4083,7 @@ document.getElementById('coverPreviewBtn').addEventListener('click', async () =>
   try{
     const autoRotate = document.getElementById('autoRotatePrompt').checked;
     await makeCover(autoRotate);
-    addMsg(box, 'Copertina generata e pronta per Spotify!', 'ok');
+    addMsg(box, 'Copertina caricata nell\'editor! Ora puoi aggiungere testi, ombre e abbellimenti.', 'ok');
   }catch(err){
     addMsg(box, 'Copertina non generata: ' + err.message, 'warn');
   }finally{
@@ -3672,7 +4094,7 @@ document.getElementById('coverPreviewBtn').addEventListener('click', async () =>
 document.getElementById('coverDownloadBtn').addEventListener('click', () => {
   if(!coverState) return;
   const a = document.createElement('a');
-  a.href = coverState.hd;
+  a.href = exportCanvasHD();
   a.download = `copertina-${coverState.name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}.jpg`;
   a.click();
 });
@@ -3691,7 +4113,7 @@ document.getElementById('coverApplyExistingBtn').addEventListener('click', async
   }
   try{
     await uploadPlaylistCover(playlistId);
-    addMsg(box, 'Copertina caricata istantaneamente sulla playlist Spotify selezionata!', 'ok');
+    addMsg(box, 'Copertina (con i tuoi testi e stili) caricata sulla playlist Spotify!', 'ok');
   }catch(err){
     addMsg(box, 'Errore upload copertina: ' + err.message, 'warn');
   }
