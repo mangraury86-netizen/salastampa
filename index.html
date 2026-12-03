@@ -812,9 +812,9 @@
         </div>
         <div id="newPlaylistVisibilityWrap">
           <label for="plVisibility">Visibilità</label>
-          <select id="plVisibility">
-            <option value="private">Privata</option>
-            <option value="public">Pubblica</option>
+          <select id="plVisibility" title="Le API di Spotify nascondono la playlist dal profilo pubblico; per il lucchetto 'Privata' occorre impostarlo manualmente su Spotify.">
+            <option value="private">Nascosta dal profilo (limite API Spotify)</option>
+            <option value="public">Pubblica (visibile sul profilo)</option>
           </select>
         </div>
         <div id="existingPlaylistWrap" class="hidden">
@@ -2992,30 +2992,41 @@ document.getElementById('createBtn').addEventListener('click', async () => {
       const description = document.getElementById('plDesc').value.trim();
       const isPublic = document.getElementById('plVisibility').value === 'public';
 
-      const createPayload = { name: finalPlaylistName, public: isPublic, collaborative: false };
+      const createPayload = { name: finalPlaylistName, public: isPublic };
       if(description) createPayload.description = description;
 
-      const playlist = await spotifyFetch(`https://api.spotify.com/v1/me/playlists`, {
+      const createEndpoint = userId
+        ? `https://api.spotify.com/v1/users/${encodeURIComponent(userId)}/playlists`
+        : `https://api.spotify.com/v1/me/playlists`;
+
+      const playlist = await spotifyFetch(createEndpoint, {
         method: 'POST',
         body: JSON.stringify(createPayload)
       });
       playlistId = playlist.id;
       playlistUrl = playlist.external_urls?.spotify || `https://open.spotify.com/playlist/${playlistId}`;
 
-      // Fix noto bug API Spotify: forza esplicitamente la visibilità privata via PUT dopo la creazione
-      if(!isPublic){
-        try{
-          await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}`, {
-            method: 'PUT',
-            body: JSON.stringify({ public: false, collaborative: false })
-          });
-        }catch(visErr){
-          console.warn('Impossibile forzare visibilità privata via PUT:', visErr);
-        }
-      }
-
       for(let i=0; i<uris.length; i+=100){
         await pushPlaylistTracks(playlistId, uris.slice(i, i+100), 'POST');
+      }
+
+      // Fix bug API Spotify: forza la visibilità privata DOPO aver aggiunto i brani e verifica lo stato reale
+      if(!isPublic){
+        const putPayload = { name: finalPlaylistName, public: false, collaborative: false };
+        if(description) putPayload.description = description;
+        for(let attempt = 1; attempt <= 2; attempt++){
+          try{
+            await sleepMs(attempt === 1 ? 1000 : 1500);
+            await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}`, {
+              method: 'PUT',
+              body: JSON.stringify(putPayload)
+            });
+            const check = await spotifyFetch(`https://api.spotify.com/v1/playlists/${playlistId}?fields=public`);
+            if(check && check.public === false) break;
+          }catch(visErr){
+            console.warn(`Tentativo ${attempt} visibilità privata fallito:`, visErr);
+          }
+        }
       }
     } else {
       playlistId = document.getElementById('existingPlaylistSelect').value;
@@ -3055,7 +3066,11 @@ document.getElementById('createBtn').addEventListener('click', async () => {
     }
     const okDiv = document.createElement('div');
     okDiv.className = 'msg ok';
-    okDiv.innerHTML = `Operazione completata con successo (${uris.length} brani — contatori utilizzo aggiornati)! <a href="${escapeHtml(playlistUrl)}" target="_blank" rel="noopener" style="font-weight:600;margin-left:8px;">Aprila su Spotify →</a>`;
+    const isHiddenNew = (mode === 'new' && document.getElementById('plVisibility').value !== 'public');
+    const hiddenNote = isHiddenNew
+      ? `<div style="margin-top:6px;font-size:12px;color:var(--text-dim);">ℹ️ La playlist è <strong>nascosta dal tuo profilo pubblico</strong> (limite API Spotify). Se vuoi il lucchetto <em>Privata</em>, aprila su Spotify e clicca <code>...</code> → <strong>Rendi privata</strong>.</div>`
+      : '';
+    okDiv.innerHTML = `Operazione completata con successo (${uris.length} brani — contatori utilizzo aggiornati)! <a href="${escapeHtml(playlistUrl)}" target="_blank" rel="noopener" style="font-weight:600;margin-left:8px;">Aprila su Spotify →</a>${hiddenNote}`;
     msgsBox.appendChild(okDiv);
   }catch(e){
     console.error(e);
