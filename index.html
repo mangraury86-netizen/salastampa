@@ -418,6 +418,21 @@
   a{color:var(--teal);}
   .hidden{display:none !important;}
 
+  /* Evidenziazione brano in riproduzione (Step 02 Catalogo & Step 03 Scaletta) */
+  .is-playing{
+    background:rgba(79,191,159,0.16) !important;
+    border-left:3px solid var(--teal) !important;
+    box-shadow:inset 0 0 0 1px rgba(79,191,159,0.38);
+    border-radius:6px;
+  }
+  .is-playing .play-btn,
+  .is-playing .row-btn[data-action="play"]{
+    background:var(--teal) !important;
+    color:#0B1512 !important;
+    border-color:var(--teal) !important;
+    box-shadow:0 0 8px rgba(79,191,159,0.55);
+  }
+
   /* Cover Art Studio — Editor Interattivo */
   #cover-editor-box {
     display:flex;
@@ -911,8 +926,8 @@
             <div style="flex:1.4;">
               <label for="comfyMode">Modalità Workflow ComfyUI</label>
               <select id="comfyMode">
-                <option value="auto-ckpt" selected>Automatica (GGUF / UNET / Checkpoint)</option>
-                <option value="custom-json">Workflow API Personalizzato (.json)</option>
+                <option value="custom-json" selected>Workflow API Personalizzato (.json)</option>
+                <option value="auto-ckpt">Automatica (GGUF / UNET / Checkpoint)</option>
               </select>
             </div>
             <div id="comfyCkptWrap" style="flex:2;">
@@ -992,8 +1007,12 @@
             </div>
           </div>
 
-          <div id="comfyCustomJsonWrap" class="hidden" style="margin-top:10px;">
-            <label for="comfyWorkflowFile">Carica il tuo file <code>workflow_api.json</code> esportato da ComfyUI ("Save API Format")</label>
+          <div id="comfyCustomJsonWrap" style="margin-top:10px;">
+            <div id="comfySavedWfStatus" style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;margin-bottom:8px;border-radius:6px;background:var(--surface-alt);border:1px solid var(--border);font-size:12px;">
+              <span id="comfySavedWfText" style="color:var(--text-dim);">Nessun workflow JSON salvato in memoria.</span>
+              <button type="button" id="comfyClearWfBtn" class="danger sm hidden" style="padding:3px 8px;font-size:11px;">Rimuovi</button>
+            </div>
+            <label for="comfyWorkflowFile">Carica o sostituisci il tuo file <code>workflow_api.json</code> esportato da ComfyUI ("Save API Format")</label>
             <input type="file" id="comfyWorkflowFile" accept=".json">
           </div>
         </div>
@@ -1894,7 +1913,10 @@ function renderReleaseChecklist(){
   toRender.forEach(r => {
     const meta = codeMetaDb[r.code];
     const row = document.createElement('label');
-    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 4px;border-bottom:1px solid var(--border);font-family:Inter,sans-serif;font-size:13px;cursor:pointer;margin:0;flex-wrap:wrap;';
+    row.className = 'catalog-row';
+    row.dataset.code = r.code;
+    row.dataset.isrc = normalizeIsrcKey(r.isrc || r.code);
+    row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:8px 6px;border-bottom:1px solid var(--border);font-family:Inter,sans-serif;font-size:13px;cursor:pointer;margin:0;flex-wrap:wrap;transition:background .12s ease;';
 
     const displayTitle = r.title || meta?.spotifyTitle || 'Senza titolo';
     const displayVersion = (r.version && !displayTitle.toLowerCase().includes(r.version.toLowerCase())) ? r.version : '';
@@ -1938,6 +1960,7 @@ function renderReleaseChecklist(){
     listEl.appendChild(note);
   }
   updateSelectedCheckCount();
+  syncPlayingHighlight();
 }
 
 const catalogFilterEl = document.getElementById('catalogFilterBlock');
@@ -3175,6 +3198,8 @@ function renderPreview(){
     row.className = 'track-row';
     row.draggable = true;
     row.dataset.idx = idx;
+    row.dataset.trackId = (t.uri || '').split(':').pop();
+    if(t.isrc) row.dataset.isrc = normalizeIsrcKey(t.isrc);
 
     const stampClass = t.kind === 'hit' ? 'hit' : (t.kind === 'manual' ? 'manual' : 'catalog');
     const stampLabel = t.kind === 'hit' ? 'HIT' : (t.kind === 'manual' ? 'MANUALE' : 'CATALOGO');
@@ -3232,6 +3257,7 @@ function renderPreview(){
   });
 
   card.classList.remove('hidden');
+  syncPlayingHighlight();
 }
 
 document.getElementById('trackList').addEventListener('click', async (e) => {
@@ -3242,7 +3268,7 @@ document.getElementById('trackList').addEventListener('click', async (e) => {
 
   if(action === 'play'){
     const tr = builtTracks[idx];
-    if(tr) openMiniPlayer(tr.uri.split(':').pop(), `${tr.name} — ${tr.artist}`);
+    if(tr) openMiniPlayer(tr.uri.split(':').pop(), `${tr.name} — ${tr.artist}`, { isrc: tr.isrc || '' });
   } else if(action === 'remove'){
     builtTracks.splice(idx, 1);
     renderPreview();
@@ -3325,6 +3351,7 @@ async function runManualSearch(){
     results.forEach(t => {
       const row = document.createElement('div');
       row.className = 'track-row';
+      row.dataset.trackId = (t.uri || '').split(':').pop();
       const alreadyIn = builtTracks.some(x => x.uri === t.uri);
       row.innerHTML = `
         <button type="button" class="play-btn" title="Riproduci subito">▶</button>
@@ -3353,6 +3380,7 @@ async function runManualSearch(){
       row.appendChild(addBtn);
       resultsBox.appendChild(row);
     });
+    syncPlayingHighlight();
   }catch(e){
     addMsg(resultsBox, 'Errore nella ricerca: ' + e.message, 'warn');
   }finally{
@@ -3569,10 +3597,56 @@ function mountOrPlaySpotifyController(trackId){
   container.innerHTML = `<iframe src="https://open.spotify.com/embed/track/${encodeURIComponent(trackId)}?utm_source=generator&autoplay=1" width="100%" height="80" frameborder="0" style="border-radius:10px;" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture"></iframe>`;
 }
 
-function openMiniPlayer(trackId, label){
+let currentPlayingTrackId = null;
+let currentPlayingCode = null;
+let currentPlayingIsrc = null;
+
+function syncPlayingHighlight(){
+  document.querySelectorAll('.is-playing').forEach(el => el.classList.remove('is-playing'));
+  document.querySelectorAll('#releaseChecklist .play-btn, #manualSearchResults .play-btn').forEach(b => {
+    if(b.textContent === '🔊') b.textContent = '▶';
+  });
+  document.querySelectorAll('#trackList .row-btn[data-action="play"]').forEach(b => {
+    if(b.textContent === '🔊') b.textContent = '▶';
+  });
+
+  if(!currentPlayingTrackId && !currentPlayingCode && !currentPlayingIsrc) return;
+
+  // Evidenzia nella playlist in creazione (Step 03) e nei risultati ricerca manuale
+  document.querySelectorAll('#trackList .track-row, #manualSearchResults .track-row').forEach(row => {
+    const matchId = currentPlayingTrackId && row.dataset.trackId === currentPlayingTrackId;
+    const matchIsrc = currentPlayingIsrc && row.dataset.isrc && row.dataset.isrc === currentPlayingIsrc;
+    if(matchId || matchIsrc){
+      row.classList.add('is-playing');
+      const btn = row.querySelector('.row-btn[data-action="play"], .play-btn');
+      if(btn) btn.textContent = '🔊';
+    }
+  });
+
+  // Evidenzia nella lista brani catalogo (Step 02)
+  document.querySelectorAll('#releaseChecklist .catalog-row').forEach(row => {
+    const code = row.dataset.code || '';
+    const isrc = row.dataset.isrc || '';
+    const cachedTid = code ? playIdCache.get(code) : null;
+    const matchCode = currentPlayingCode && code === currentPlayingCode;
+    const matchTid = currentPlayingTrackId && cachedTid && cachedTid === currentPlayingTrackId;
+    const matchIsrc = currentPlayingIsrc && isrc && isrc === currentPlayingIsrc;
+    if(matchCode || matchTid || matchIsrc){
+      row.classList.add('is-playing');
+      const btn = row.querySelector('.play-btn');
+      if(btn) btn.textContent = '🔊';
+    }
+  });
+}
+
+function openMiniPlayer(trackId, label, meta = {}){
+  currentPlayingTrackId = trackId || null;
+  currentPlayingCode = meta.code || null;
+  currentPlayingIsrc = meta.isrc ? normalizeIsrcKey(meta.isrc) : null;
   document.getElementById('miniPlayer').classList.remove('hidden');
   document.getElementById('miniPlayerTitle').textContent = label || '';
   mountOrPlaySpotifyController(trackId);
+  syncPlayingHighlight();
 }
 
 document.getElementById('miniPlayerClose').addEventListener('click', () => {
@@ -3581,6 +3655,10 @@ document.getElementById('miniPlayerClose').addEventListener('click', () => {
   } else {
     document.getElementById('miniPlayerEmbed').innerHTML = '';
   }
+  currentPlayingTrackId = null;
+  currentPlayingCode = null;
+  currentPlayingIsrc = null;
+  syncPlayingHighlight();
   document.getElementById('miniPlayer').classList.add('hidden');
 });
 
@@ -3604,7 +3682,8 @@ document.getElementById('releaseChecklist').addEventListener('click', async (e) 
     btn.textContent = '▶';
   }
   if(!id){ alert('Brano non trovato su Spotify (potrebbe non essere ancora online).'); return; }
-  openMiniPlayer(id, btn.dataset.label);
+  const rowEl = btn.closest('.catalog-row');
+  openMiniPlayer(id, btn.dataset.label, { code, isrc: rowEl?.dataset.isrc || code });
 });
 
 // ---------- GENERATORE DI PROMPT COPERTINA MULTI-SCENA ----------
@@ -3821,6 +3900,22 @@ document.getElementById('comfyUrl').addEventListener('input', (e) => {
 });
 
 let customComfyWorkflowJson = localStorage.getItem('ss_comfy_custom_wf') || null;
+let customComfyWorkflowName = localStorage.getItem('ss_comfy_custom_wf_name') || '';
+
+function renderSavedWorkflowStatus(){
+  const txtEl = document.getElementById('comfySavedWfText');
+  const clearBtn = document.getElementById('comfyClearWfBtn');
+  if(!txtEl || !clearBtn) return;
+  if(customComfyWorkflowJson){
+    const labelName = customComfyWorkflowName || 'workflow_api.json';
+    txtEl.innerHTML = `✅ Workflow in memoria: <strong style="color:var(--teal);">${escapeHtml(labelName)}</strong> (pronto all'uso, salvato nel browser)`;
+    clearBtn.classList.remove('hidden');
+  } else {
+    txtEl.textContent = 'Nessun workflow JSON salvato in memoria. Seleziona il tuo file qui sotto (verrà ricordato automaticamente).';
+    clearBtn.classList.add('hidden');
+  }
+}
+
 document.getElementById('comfyWorkflowFile').addEventListener('change', async (e) => {
   const file = e.target.files[0];
   if(!file) return;
@@ -3828,11 +3923,24 @@ document.getElementById('comfyWorkflowFile').addEventListener('change', async (e
     const txt = await file.text();
     JSON.parse(txt);
     customComfyWorkflowJson = txt;
+    customComfyWorkflowName = file.name;
     localStorage.setItem('ss_comfy_custom_wf', txt);
-    addMsg(document.getElementById('coverMsgs'), `Workflow API "${file.name}" salvato correttamente nel browser!`, 'ok');
+    localStorage.setItem('ss_comfy_custom_wf_name', file.name);
+    renderSavedWorkflowStatus();
+    addMsg(document.getElementById('coverMsgs'), `Workflow API "${file.name}" salvato in memoria permanente nel browser!`, 'ok');
   }catch(err){
     alert('File JSON non valido: assicurati di esportarlo da ComfyUI con "Save (API Format)".');
   }
+});
+
+document.getElementById('comfyClearWfBtn').addEventListener('click', () => {
+  if(!confirm('Rimuovere il workflow JSON salvato dalla memoria del browser?')) return;
+  customComfyWorkflowJson = null;
+  customComfyWorkflowName = '';
+  localStorage.removeItem('ss_comfy_custom_wf');
+  localStorage.removeItem('ss_comfy_custom_wf_name');
+  document.getElementById('comfyWorkflowFile').value = '';
+  renderSavedWorkflowStatus();
 });
 
 function updateComfyClipsVisibility(){
@@ -3846,7 +3954,10 @@ function updateComfyClipsVisibility(){
   document.getElementById('comfyCustomJsonWrap').classList.toggle('hidden', !isCustom);
 }
 
-document.getElementById('comfyMode').addEventListener('change', updateComfyClipsVisibility);
+document.getElementById('comfyMode').addEventListener('change', (e) => {
+  try{ localStorage.setItem('ss_comfy_mode', e.target.value); }catch(err){}
+  updateComfyClipsVisibility();
+});
 document.getElementById('comfyCkptSelect').addEventListener('change', (e) => {
   try{ localStorage.setItem('ss_comfy_ckpt', e.target.value); }catch(err){}
   updateComfyClipsVisibility();
@@ -4804,6 +4915,14 @@ document.getElementById('coverApplyExistingBtn').addEventListener('click', async
 (async function initApp(){
   loadPersistentDatabase();
   refreshCatalogUI();
+
+  const savedComfyMode = localStorage.getItem('ss_comfy_mode') || 'custom-json';
+  const comfyModeEl = document.getElementById('comfyMode');
+  if(comfyModeEl){
+    comfyModeEl.value = savedComfyMode;
+    updateComfyClipsVisibility();
+    renderSavedWorkflowStatus();
+  }
 
   const params = new URLSearchParams(window.location.search);
   const code = params.get('code');
