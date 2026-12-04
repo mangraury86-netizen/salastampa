@@ -1487,14 +1487,11 @@ async function spotifyFetch(url, opts={}, retries=3){
     await tryRefreshToken();
   }
 
-  const doFetch = () => fetch(url, {
-    ...opts,
-    headers: {
-      'Authorization': 'Bearer ' + accessToken,
-      'Content-Type': 'application/json',
-      ...(opts.headers||{})
-    }
-  });
+  const doFetch = () => {
+    const headers = { 'Authorization': 'Bearer ' + accessToken, ...(opts.headers || {}) };
+    if(opts.body && !headers['Content-Type']) headers['Content-Type'] = 'application/json';
+    return fetch(url, { ...opts, headers });
+  };
 
   let res;
   try{
@@ -1508,7 +1505,7 @@ async function spotifyFetch(url, opts={}, retries=3){
   }
 
   if(res.status === 429 && retries > 0){
-    const retryAfterSec = parseInt(res.headers.get('Retry-After') || '3', 10);
+    const retryAfterSec = Math.min(15, Math.max(1, parseInt(res.headers.get('Retry-After') || '3', 10) || 3));
     await new Promise(r => setTimeout(r, (retryAfterSec + 1) * 1000));
     return spotifyFetch(url, opts, retries - 1);
   }
@@ -2232,28 +2229,33 @@ function formatIsrcWithHyphens(raw){
 async function trackFromIsrc(isrc){
   const clean = normalizeIsrcKey(isrc);
   const hyphenated = formatIsrcWithHyphens(clean);
-  // Nelle API di Spotify il trattino "-" senza virgolette viene interpretato come operatore di esclusione (NOT):
-  // per questo testiamo prima il formato compatto e poi quello con trattini racchiuso tra virgolette.
+  // Prova silenziosamente sia il formato compatto che quello con trattini (con e senza virgolette):
+  // se un formato fallisce o non trova nulla, passa automaticamente al successivo senza generare errori.
   const queries = [];
   if(clean) queries.push(`isrc:${clean}`);
   if(hyphenated && hyphenated !== clean){
     queries.push(`isrc:"${hyphenated}"`);
+    queries.push(`isrc:${hyphenated}`);
     queries.push(`"${hyphenated}"`);
   }
 
   let items = [];
   for(const q of queries){
-    const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track&limit=5`);
-    const foundItems = data?.tracks?.items || [];
-    if(foundItems.length > 0){
-      // Se è la ricerca testuale libera tra virgolette, verifica che l'ISRC corrisponda davvero
-      if(!q.startsWith('isrc:')){
-        const exact = foundItems.filter(t => normalizeIsrcKey(t.external_ids?.isrc) === clean);
-        if(exact.length > 0){ items = exact; break; }
-      } else {
-        items = foundItems;
-        break; // Trovato: esce subito senza fare altre ricerche (zero doppioni)
+    try{
+      const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track&limit=5`);
+      const foundItems = data?.tracks?.items || [];
+      if(foundItems.length > 0){
+        if(!q.startsWith('isrc:')){
+          const exact = foundItems.filter(t => normalizeIsrcKey(t.external_ids?.isrc) === clean);
+          if(exact.length > 0){ items = exact; break; }
+        } else {
+          const exact = foundItems.filter(t => normalizeIsrcKey(t.external_ids?.isrc) === clean);
+          items = exact.length > 0 ? exact : foundItems;
+          break; // Trovato: esce subito senza fare altre ricerche (zero doppioni)
+        }
       }
+    }catch(qErr){
+      console.warn(`Tentativo ISRC "${q}" fallito, passo al formato successivo:`, qErr.message);
     }
   }
 
@@ -2593,7 +2595,7 @@ function genreFamilyTokens(genre){
       reject: /metal|hard techno|punk|trap|drill|reggaeton|hardcore|rock/
     };
   }
-  if(/hip\s*hop| rap | trap |drill/.test(g)) {
+  if(/hip\s*hop|\brap\b|\btrap\b|drill/.test(g)) {
     return {
       family: 'hiphop',
       accept: /hip hop|rap|trap|drill|urban|r&b/,
@@ -2954,6 +2956,33 @@ async function getGenrePool(genre){
     }
   }
 
+  // Fallback leggero: se la ricerca stretta genre:"..." ha restituito pochi brani, integra con ricerca per parola chiave
+  if(rawPool.length < 10 && keywords.length > 0){
+    const kwMain = keywords[0];
+    const fbParts = [kwMain];
+    if(yearFilter) fbParts.push(`year:${yearFilter}`);
+    const fbQ = encodeURIComponent(fbParts.join(' '));
+    for(let offset = 0; offset < 30 && rawPool.length < 30; offset += 10){
+      try{
+        const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${fbQ}&type=track&limit=10&offset=${offset}${marketParam}`);
+        const items = data?.tracks?.items || [];
+        if(items.length === 0) break;
+        for(const t of items){
+          if(seenUri.has(t.uri)) continue;
+          const lowerTitle = (t.name || '').toLowerCase();
+          if(excludeWords.some(w => lowerTitle.includes(w))) continue;
+          const formatted = formatTrackObj(t, '', 'hit', genre);
+          if(!canUseArtist(formatted, artistPoolCount, 2)) continue;
+          seenUri.add(t.uri);
+          markArtistUsed(formatted, artistPoolCount);
+          rawPool.push(formatted);
+        }
+        if(items.length < 10) break;
+      }catch(e){ break; }
+      await sleepMs(60);
+    }
+  }
+
   // Verifica reale dei generi degli artisti su Spotify (1 chiamata batch ogni 50 artisti)
   const allArtistIds = rawPool.flatMap(t => t.artistIds || []);
   await fetchArtistsGenresBatch(allArtistIds);
@@ -3080,29 +3109,39 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
       progBar.style.width = `${Math.max(5, pct)}%`;
       progText.textContent = `[${i+1}/${upcList.length}] Risoluzione ISRC ${normCode}...`;
 
+      const catEntry = catalogData.find(x => x.code === rawCode.trim()) || catalogData.find(x => normalizeIsrcKey(x.isrc || x.code) === normalizeIsrcKey(normCode));
+      const hyphenCode = formatIsrcWithHyphens(normCode);
+      const labelHint = (catEntry && catEntry.title && catEntry.title !== 'Traccia ISRC')
+        ? ` ("${catEntry.title}"${catEntry.artist ? ' — ' + catEntry.artist : ''})`
+        : '';
+
       try{
         const { tracks, found, artistIds, albumGenres, releaseName, primaryArtistName } =
-          await resolveCatalogCode(normCode);
+          await resolveCatalogCode(rawCode);
 
         if(!found){
-          addMsg(msgsBox, `Nessuna corrispondenza su Spotify per l'ISRC ${normCode}.`, 'warn');
+          const bothFmt = (hyphenCode && hyphenCode !== normCode) ? `${normCode} / ${hyphenCode}` : normCode;
+          addMsg(msgsBox, `Brano non trovato su Spotify per ISRC ${bothFmt}${labelHint}.`, 'warn');
           continue;
         }
 
-        const catEntry = catalogData.find(x => x.code === rawCode.trim()) || catalogData.find(x => x.isrc === normCode);
         let genreCandidates = (catEntry?.genres || []).slice();
         if(genreCandidates.length === 0) genreCandidates = codeMetaDb[normCode]?.genres || [];
         if(genreCandidates.length === 0){
-          genreCandidates = await detectGenres(artistIds, albumGenres);
-          codeMetaDb[normCode] = {
-            genres: genreCandidates,
-            status: genreCandidates.length > 0 ? 'synced' : 'empty',
-            trackCount: 1,
-            spotifyTitle: releaseName || '',
-            spotifyArtist: primaryArtistName || '',
-            updatedAt: Date.now()
-          };
-          saveCodeMetaToStorage();
+          try{
+            genreCandidates = await detectGenres(artistIds, albumGenres);
+            codeMetaDb[normCode] = {
+              genres: genreCandidates,
+              status: genreCandidates.length > 0 ? 'synced' : 'empty',
+              trackCount: 1,
+              spotifyTitle: releaseName || '',
+              spotifyArtist: primaryArtistName || '',
+              updatedAt: Date.now()
+            };
+            saveCodeMetaToStorage();
+          }catch(gErr){
+            console.warn('Impossibile rilevare generi per ' + normCode, gErr);
+          }
         }
 
         const primaryGenre = genreCandidates[0] || '';
@@ -3118,7 +3157,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
 
         let famousTracks = [];
 
-        if(famousPerRelease > 0){
+        if(famousPerRelease > 0 && hitsTotal < hitCap){
           if(genreCandidates.length === 0 && fallbackGenre){
             genreCandidates = fallbackGenre.split(',').map(s=>s.trim()).filter(Boolean);
           }
@@ -3126,20 +3165,19 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
           if(genreCandidates.length > 0){
             for(const genre of genreCandidates){
               if(famousTracks.length >= famousPerRelease) break;
-              progText.textContent = `[${i+1}/${upcList.length}] "${releaseName}" → campiono genere "${genre}"...`;
+              progText.textContent = `[${i+1}/${upcList.length}] "${releaseName}" → campiono Hit "${genre}"...`;
               const need = Math.min(famousPerRelease - famousTracks.length, hitCap - hitsTotal);
               if(need <= 0) break;
-              const sampled = await sampleHitsFromGenre(genre, need, seenUri, hitArtistUsage, maxHitsPerArtist, blockedCatalogArtists);
-              for(const t of sampled){
-                famousTracks.push(t); hitsTotal++;
-                seenUri.add(t.uri);
+              try{
+                const sampled = await sampleHitsFromGenre(genre, need, seenUri, hitArtistUsage, maxHitsPerArtist, blockedCatalogArtists);
+                for(const t of sampled){
+                  famousTracks.push(t); hitsTotal++;
+                  seenUri.add(t.uri);
+                }
+              }catch(hitErr){
+                console.warn(`Campionamento Hit fallito per "${genre}":`, hitErr);
               }
             }
-            if(famousTracks.length < famousPerRelease && hitsTotal < hitCap){
-              addMsg(msgsBox, `"${releaseName}": trovati ${famousTracks.length}/${famousPerRelease} brani per (${genreCandidates.join(', ')}).`, 'warn');
-            }
-          } else {
-            addMsg(msgsBox, `"${releaseName}": nessun genere rilevato e nessun genere di riserva impostato.`, 'warn');
           }
         }
 
@@ -3165,8 +3203,9 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
           }
         }
       }catch(releaseErr){
-        console.error(releaseErr);
-        addMsg(msgsBox, `Errore sull'ISRC ${normCode}: ${releaseErr.message}`, 'warn');
+        console.error(`Errore imprevisto su ${normCode}:`, releaseErr);
+        const bothFmt = (hyphenCode && hyphenCode !== normCode) ? `${normCode} / ${hyphenCode}` : normCode;
+        addMsg(msgsBox, `Brano non trovato su Spotify per ISRC ${bothFmt}${labelHint}.`, 'warn');
       }
       await new Promise(r => setTimeout(r, 80));
     }
@@ -3190,7 +3229,9 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
     if(builtTracks.length === 0){
       addMsg(msgsBox, 'Nessun brano trovato: verifica i codici ISRC inseriti.', 'warn');
     } else {
-      addMsg(msgsBox, `Scaletta pronta: ${builtTracks.length} brani totali (limite applicato: max ${maxHitsPerArtist} per artista).`, 'ok');
+      const catDone = builtTracks.filter(t => t.kind === 'catalog').length;
+      const hitDone = builtTracks.filter(t => t.kind === 'hit').length;
+      addMsg(msgsBox, `Scaletta pronta: ${builtTracks.length} brani totali (${catDone} catalogo · ${hitDone} hit · limite max ${maxHitsPerArtist} per artista).`, 'ok');
     }
   }catch(e){
     console.error(e);
