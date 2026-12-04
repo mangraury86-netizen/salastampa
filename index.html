@@ -2204,14 +2204,29 @@ function formatIsrcWithHyphens(raw){
 async function trackFromIsrc(isrc){
   const clean = normalizeIsrcKey(isrc);
   const hyphenated = formatIsrcWithHyphens(clean);
-  const candidates = (hyphenated && hyphenated !== clean) ? [clean, hyphenated] : [clean];
+  // Nelle API di Spotify il trattino "-" senza virgolette viene interpretato come operatore di esclusione (NOT):
+  // per questo testiamo prima il formato compatto e poi quello con trattini racchiuso tra virgolette.
+  const queries = [];
+  if(clean) queries.push(`isrc:${clean}`);
+  if(hyphenated && hyphenated !== clean){
+    queries.push(`isrc:"${hyphenated}"`);
+    queries.push(`"${hyphenated}"`);
+  }
 
   let items = [];
-  for(const candidate of candidates){
-    if(!candidate) continue;
-    const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent('isrc:' + candidate)}&type=track&limit=5`);
-    items = data?.tracks?.items || [];
-    if(items.length > 0) break; // Trovato: esce subito senza cercare l'altro formato (zero doppioni)
+  for(const q of queries){
+    const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(q)}&type=track&limit=5`);
+    const foundItems = data?.tracks?.items || [];
+    if(foundItems.length > 0){
+      // Se è la ricerca testuale libera tra virgolette, verifica che l'ISRC corrisponda davvero
+      if(!q.startsWith('isrc:')){
+        const exact = foundItems.filter(t => normalizeIsrcKey(t.external_ids?.isrc) === clean);
+        if(exact.length > 0){ items = exact; break; }
+      } else {
+        items = foundItems;
+        break; // Trovato: esce subito senza fare altre ricerche (zero doppioni)
+      }
+    }
   }
 
   if(items.length === 0) return { tracks: [], found:false, totalTracks: 0 };
