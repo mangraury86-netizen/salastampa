@@ -2899,14 +2899,15 @@ async function getGenrePool(genre){
   const marketParam = /^[A-Z]{2}$/.test(market) ? `&market=${market}` : '';
 
   for(const kw of keywords){
-    if(rawPool.length >= 90) break;
+    if(rawPool.length >= 60) break;
     const queryParts = [`genre:"${kw}"`];
     if(yearFilter) queryParts.push(`year:${yearFilter}`);
     const q = encodeURIComponent(queryParts.join(' '));
 
-    for(let offset = 0; offset < 100 && rawPool.length < 90; offset += 50){
+    // Spotify Web API (Dev Mode) accetta max limit=10 su /v1/search
+    for(let offset = 0; offset < 50 && rawPool.length < 60; offset += 10){
       try{
-        const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${q}&type=track&limit=50&offset=${offset}${marketParam}`);
+        const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${q}&type=track&limit=10&offset=${offset}${marketParam}`);
         const items = data?.tracks?.items || [];
         if(items.length === 0) break;
         for(const t of items){
@@ -2920,8 +2921,11 @@ async function getGenrePool(genre){
           markArtistUsed(formatted, artistPoolCount);
           rawPool.push(formatted);
         }
-        if(items.length < 50) break;
-      }catch(e){ break; }
+        if(items.length < 10) break;
+      }catch(e){
+        console.warn(`Ricerca Spotify fallita per "${kw}" (offset ${offset}):`, e);
+        break;
+      }
       await sleepMs(60);
     }
   }
