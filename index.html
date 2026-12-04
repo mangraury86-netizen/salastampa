@@ -2230,10 +2230,82 @@ async function trackFromIsrc(isrc){
   };
 }
 
+async function trackFromTitleArtistFallback(catEntry, isrcCode){
+  if(!catEntry || !catEntry.title || catEntry.title === 'Traccia ISRC' || catEntry.title === 'Senza titolo'){
+    return { tracks: [], found: false, totalTracks: 0 };
+  }
+  const norm = s => String(s || '').toLowerCase().replace(/\(.*?\)|\[.*?\]/g, '').replace(/[^a-z0-9]+/g, ' ').trim();
+  const cleanTitleStr = catEntry.title.replace(/\(.*?\)|\[.*?\]/g, '').trim() || catEntry.title.trim();
+  const mainArtist = String(catEntry.artist || '').split(/,|&|\bfeat\.?\b|\bft\.?\b/i)[0].trim();
+  const wantTitle = norm(catEntry.title);
+  const wantArtist = norm(mainArtist);
+  const wantIsrc = normalizeIsrcKey(isrcCode);
+
+  const queries = [];
+  if(cleanTitleStr && mainArtist){
+    queries.push(`track:${cleanTitleStr} artist:${mainArtist}`);
+    queries.push(`${cleanTitleStr} ${mainArtist}`);
+  } else if(cleanTitleStr){
+    queries.push(`track:${cleanTitleStr}`);
+  }
+
+  for(const qRaw of queries){
+    try{
+      const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(qRaw)}&type=track&limit=10`);
+      const items = data?.tracks?.items || [];
+      if(items.length === 0) continue;
+
+      // 1. Priorità assoluta: corrispondenza esatta su external_ids.isrc (anche se l'indice isrc: di Spotify falliva)
+      let hit = wantIsrc ? items.find(t => normalizeIsrcKey(t.external_ids?.isrc) === wantIsrc) : null;
+
+      // 2. Altrimenti corrispondenza su Titolo + Artista
+      if(!hit){
+        hit = items.find(t => {
+          const tName = norm(t.name);
+          const titleOk = tName === wantTitle || (wantTitle.length >= 4 && (tName.includes(wantTitle) || wantTitle.includes(tName)));
+          if(!titleOk) return false;
+          if(!wantArtist) return true;
+          return (t.artists || []).some(a => {
+            const aName = norm(a.name);
+            return aName && (aName === wantArtist || aName.includes(wantArtist) || wantArtist.includes(aName));
+          });
+        });
+      }
+
+      if(hit){
+        const track = formatTrackObj(hit, '', 'catalog', '', wantIsrc || isrcCode);
+        const artistIds = [...new Set((hit.artists || []).map(a => a.id).filter(Boolean))].slice(0, 3);
+        const primaryArtistName = (hit.artists || []).map(a => a.name).join(', ');
+        return {
+          tracks: [track],
+          found: true,
+          artistIds,
+          albumGenres: [],
+          releaseName: hit.name,
+          primaryArtistName,
+          totalTracks: 1,
+          matchedByFallback: true
+        };
+      }
+    }catch(e){}
+  }
+  return { tracks: [], found: false, totalTracks: 0 };
+}
+
 async function resolveCatalogCode(rawCode){
-  const cleaned = cleanCatalogCode(rawCode);
-  const code = cleaned ? cleaned.code : String(rawCode || '').split('~')[0].trim();
-  return await trackFromIsrc(code);
+  const rawTrim = String(rawCode || '').trim();
+  const cleaned = cleanCatalogCode(rawTrim);
+  const code = cleaned ? cleaned.code : rawTrim.split('~')[0].trim();
+
+  const byIsrc = await trackFromIsrc(code);
+  if(byIsrc.found) return byIsrc;
+
+  // Fallback automatico: se Spotify non indicizza l'ISRC, cerca per Titolo + Artista dal catalogo Believe
+  const catEntry = catalogData.find(x => x.code === rawTrim) || catalogData.find(x => normalizeIsrcKey(x.isrc || x.code) === normalizeIsrcKey(code));
+  if(catEntry){
+    return await trackFromTitleArtistFallback(catEntry, code);
+  }
+  return byIsrc;
 }
 
 async function detectGenres(artistIds, albumGenres){
