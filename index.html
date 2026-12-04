@@ -735,8 +735,18 @@
           <label for="hitCap">Massimo hit totali in scaletta</label>
           <input type="number" id="hitCap" value="30" min="0" max="300">
         </div>
-        <div style="display:flex;align-items:flex-end;">
-          <label style="display:flex;gap:6px;align-items:center;margin:0 0 10px;font-family:Inter,sans-serif;font-size:13px;color:var(--text);"><input type="checkbox" id="useCharts" checked style="width:auto;"> Hit da classifiche reali (Apple Music)</label>
+        <div style="flex:1.4;">
+          <label for="maxHitsPerArtist">Max brani per stesso artista</label>
+          <select id="maxHitsPerArtist">
+            <option value="auto" selected>Auto (max 1 fino a 40 brani · max 2 oltre)</option>
+            <option value="1">Fisso: max 1 per artista</option>
+            <option value="2">Fisso: max 2 per artista</option>
+            <option value="3">Fisso: max 3 per artista</option>
+          </select>
+        </div>
+        <div style="display:flex;flex-direction:column;justify-content:flex-end;gap:4px;">
+          <label style="display:flex;gap:6px;align-items:center;margin:0;font-family:Inter,sans-serif;font-size:13px;color:var(--text);" title="Cerca playlist pubbliche aggiornate (es. Genere + anno corrente o Billboard) create da curatori indipendenti su Spotify"><input type="checkbox" id="useCuratorPlaylists" checked style="width:auto;"> Playlist Curatori Spotify (aggiornate / Billboard)</label>
+          <label style="display:flex;gap:6px;align-items:center;margin:0 0 6px;font-family:Inter,sans-serif;font-size:12.5px;color:var(--text-dim);" title="Usa solo per Pop/Hip-Hop/Latin mainstream; disattivato di default per evitare generi fuori tema"><input type="checkbox" id="useCharts" style="width:auto;"> Classifiche Apple Music (solo mainstream)</label>
         </div>
       </div>
       <label for="excludeKeywords">Escludi brani contenenti queste parole nel titolo (separati da virgola)</label>
@@ -2169,10 +2179,13 @@ document.getElementById('exportCatalogCsvBtn').addEventListener('click', () => {
 
 function formatTrackObj(t, albumCoverFallback, kind, sourceGenre='', isrcCode=''){
   const cover = t.album?.images?.[t.album.images.length - 1]?.url || albumCoverFallback || '';
+  const artistsArr = t.artists || [];
   return {
     uri: t.uri,
     name: t.name,
-    artist: (t.artists || []).map(a => a.name).join(', '),
+    artist: artistsArr.map(a => a.name).join(', '),
+    artistIds: artistsArr.map(a => a.id).filter(Boolean),
+    primaryArtistKey: (artistsArr[0]?.name || '').toLowerCase().trim(),
     kind,
     cover,
     duration_ms: t.duration_ms || 0,
@@ -2376,27 +2389,204 @@ const chartFeedCache = new Map();
 const APPLE_GENRE_MAP = [
   [/hip hop|rap|trap/, /hip-hop|rap/i],
   [/latin|reggaeton|salsa|merengue/, /latin|latino|reggaeton|urbano/i],
-  [/dance|house|techno|trance|edm|electro|disco|garage|drum/, /dance|electronic/i],
+  [/^pop$|italian pop|electropop|synthpop/, /^pop$/i],
   [/r&b|soul|funk/, /r&b|soul/i],
-  [/rock|metal|alternative|indie|new wave/, /rock|alternative|metal/i],
+  [/rock|metal|alternative|indie/, /rock|alternative|metal/i],
   [/reggae/, /reggae/i],
-  [/jazz|blues/, /jazz|blues/i],
-  [/classical/, /classical/i],
-  [/folk|singer/, /singer|folk/i],
-  [/arabic|african|afro|world|brazil|bossa/, /world|african|arab|brazil|afro/i],
-  [/easy listening|lounge|chillout|relax|ambient/, /easy|new age|chill|lounge/i],
-  [/pop/, /pop/i]
+  [/jazz|blues/, /jazz|blues/i]
 ];
 
 function appleGenreRegex(genre){
   const g = String(genre).toLowerCase();
+  // Non usare le classifiche generaliste Apple Music per sottogeneri club/electronic/lounge
+  if(/house|techno|trance|lounge|chill|ambient|afro|tribal|minimal|drum|dubstep|electro/.test(g)) return null;
   for(const [re, ap] of APPLE_GENRE_MAP){ if(re.test(g)) return ap; }
   return null;
 }
 
-function spotifyGenreKeyword(genre){
-  const parts = String(genre).split(' - ');
-  return (parts.length > 1 ? parts[parts.length - 1] : parts[0]).replace(/\s*\/\s*/g, ' ').toLowerCase();
+const SPOTIFY_GENRE_ALIASES = [
+  [/tech\s*house/i, ['tech house', 'house']],
+  [/deep\s*house/i, ['deep house', 'house']],
+  [/afro\s*house|tribal\s*house|organic\s*house/i, ['afro house', 'tribal house', 'deep house']],
+  [/soulful\s*house|funky\s*house|jackin/i, ['soulful house', 'funky house', 'house']],
+  [/progressive\s*house/i, ['progressive house', 'house']],
+  [/hard\s*techno|schranz/i, ['hard techno', 'techno']],
+  [/minimal\s*techno|melodic\s*techno|techno/i, ['melodic techno', 'techno']],
+  [/lounge|chillout|chill\s*out|downtempo|easy\s*listening/i, ['lounge', 'chillout', 'downtempo']],
+  [/ambient|relax|meditat/i, ['ambient', 'chillout']],
+  [/trance/i, ['trance']],
+  [/drum\s*&?\s*bass|dnb/i, ['drum and bass']],
+  [/nu\s*disco|italo\s*disco|disco/i, ['nu disco', 'disco']],
+  [/house/i, ['house', 'tech house']],
+  [/edm|electro|dance/i, ['dance pop', 'edm', 'house']],
+  [/hip\s*hop|rap|trap/i, ['hip hop', 'rap', 'italian hip hop']],
+  [/reggaeton|latin|urbano/i, ['reggaeton', 'latin']],
+  [/pop\s*italiano|italian\s*pop/i, ['italian pop', 'pop']],
+  [/pop/i, ['pop']],
+  [/rock/i, ['rock']],
+  [/metal/i, ['metal']],
+  [/jazz/i, ['jazz']],
+  [/blues/i, ['blues']],
+  [/r&b|soul/i, ['r&b', 'soul']],
+  [/reggae/i, ['reggae']]
+];
+
+function getSpotifyGenreKeywords(genre){
+  const raw = String(genre || '').trim();
+  for(const [re, tags] of SPOTIFY_GENRE_ALIASES){
+    if(re.test(raw)) return tags;
+  }
+  const parts = raw.split(' - ');
+  const leaf = (parts.length > 1 ? parts[parts.length - 1] : parts[0])
+    .replace(/\s*\/\s*/g, ' ')
+    .replace(/[^a-zA-Z0-9\s&-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase();
+  return leaf ? [leaf] : [];
+}
+
+function genreFamilyTokens(genre){
+  const g = String(genre || '').toLowerCase();
+  if(/house|techno|trance|edm|electro|dance|disco|dnb|drum|club/.test(g)) {
+    return {
+      family: 'electronic',
+      accept: /house|techno|trance|edm|electro|dance|disco|club|electronic|deep|tech|afro|minimal|progressive|melodic|lounge|chill|downtempo/,
+      reject: /heavy metal|death metal|black metal|thrash|classical|opera|country|bluegrass|reggaeton|salsa|bachata|rap|trap|drill|hip hop|rock|punk|grunge/
+    };
+  }
+  if(/lounge|chill|ambient|downtempo|easy\s*listening|relax/.test(g)) {
+    return {
+      family: 'chill',
+      accept: /lounge|chill|ambient|downtempo|deep house|lo-fi|lofi|nu jazz|bossa|balearic|electronic|soul/,
+      reject: /metal|hard techno|punk|trap|drill|reggaeton|hardcore|rock/
+    };
+  }
+  if(/hip\s*hop| rap | trap |drill/.test(g)) {
+    return {
+      family: 'hiphop',
+      accept: /hip hop|rap|trap|drill|urban|r&b/,
+      reject: /classical|metal|country|techno|trance|opera/
+    };
+  }
+  if(/latin|reggaeton|salsa|bachata|merengue/.test(g)) {
+    return {
+      family: 'latin',
+      accept: /latin|reggaeton|salsa|bachata|urbano|tropical|merengue/,
+      reject: /metal|rock|techno|classical|country/
+    };
+  }
+  if(/rock|metal|punk|alternative|indie/.test(g)) {
+    return {
+      family: 'rock',
+      accept: /rock|metal|punk|alternative|indie|grunge/,
+      reject: /reggaeton|hip hop|rap|trap|techno|house|classical/
+    };
+  }
+  if(/jazz|blues|soul|r&b|funk/.test(g)) {
+    return {
+      family: 'jazz_soul',
+      accept: /jazz|blues|soul|r&b|funk|bossa|lounge/,
+      reject: /metal|hard techno|trap|reggaeton|punk/
+    };
+  }
+  return {
+    family: 'general',
+    accept: new RegExp(g.split(/[^a-z0-9]+/).filter(w => w.length > 2).join('|') || '.*'),
+    reject: null
+  };
+}
+
+async function fetchArtistsGenresBatch(artistIds){
+  const missing = [...new Set(artistIds.filter(id => id && !artistGenreCache.has(id)))];
+  let changed = false;
+  for(let i = 0; i < missing.length; i += 50){
+    const chunk = missing.slice(i, i + 50);
+    try{
+      const data = await spotifyFetch(`https://api.spotify.com/v1/artists?ids=${chunk.join(',')}`);
+      for(const a of (data?.artists || [])){
+        if(a && a.id){
+          artistGenreCache.set(a.id, a.genres || []);
+          changed = true;
+        }
+      }
+    }catch(e){}
+    if(i + 50 < missing.length) await sleepMs(60);
+  }
+  if(changed) saveArtistCacheToStorage();
+}
+
+function trackMatchesTargetGenre(track, targetGenre){
+  const rules = genreFamilyTokens(targetGenre);
+  const artistGenres = [];
+  for(const aid of (track.artistIds || [])){
+    const g = artistGenreCache.get(aid);
+    if(Array.isArray(g)) artistGenres.push(...g);
+  }
+  if(artistGenres.length === 0) return 'unknown';
+  const joined = artistGenres.join(' | ').toLowerCase();
+  if(rules.accept && rules.accept.test(joined)) return 'match';
+  if(rules.reject && rules.reject.test(joined)) return 'reject';
+  return 'neutral';
+}
+
+function getTrackArtistKeys(t){
+  const keys = new Set();
+  (t.artistIds || []).forEach(id => keys.add('id:' + id));
+  const parts = String(t.artist || '').split(/,|&|\bfeat\.?\b|\bft\.?\b/i).map(s => s.trim().toLowerCase()).filter(Boolean);
+  parts.forEach(name => keys.add('name:' + name));
+  if(t.primaryArtistKey) keys.add('name:' + t.primaryArtistKey);
+  return [...keys];
+}
+
+function resolveMaxPerArtist(totalTracksEstimate){
+  const raw = document.getElementById('maxHitsPerArtist')?.value || 'auto';
+  if(raw === 'auto'){
+    return totalTracksEstimate <= 40 ? 1 : 2;
+  }
+  return Math.max(1, parseInt(raw, 10) || 1);
+}
+
+function tracksShareArtist(a, b){
+  if(!a || !b) return false;
+  const setA = new Set(getTrackArtistKeys(a));
+  for(const k of getTrackArtistKeys(b)){
+    if(setA.has(k)) return true;
+  }
+  return false;
+}
+
+function separateAdjacentSameArtist(tracks){
+  const arr = [...tracks];
+  for(let i = 1; i < arr.length; i++){
+    if(!tracksShareArtist(arr[i - 1], arr[i])) continue;
+    let swapIdx = -1;
+    for(let j = i + 1; j < arr.length; j++){
+      if(arr[j].kind !== arr[i].kind) continue;
+      if(!tracksShareArtist(arr[i - 1], arr[j]) && (j + 1 >= arr.length || !tracksShareArtist(arr[i], arr[j + 1]))){
+        swapIdx = j;
+        break;
+      }
+    }
+    if(swapIdx !== -1){
+      [arr[i], arr[swapIdx]] = [arr[swapIdx], arr[i]];
+    }
+  }
+  return arr;
+}
+
+function canUseArtist(track, artistUsageMap, maxPerArtist){
+  const keys = getTrackArtistKeys(track);
+  for(const k of keys){
+    if((artistUsageMap.get(k) || 0) >= maxPerArtist) return false;
+  }
+  return true;
+}
+
+function markArtistUsed(track, artistUsageMap){
+  for(const k of getTrackArtistKeys(track)){
+    artistUsageMap.set(k, (artistUsageMap.get(k) || 0) + 1);
+  }
 }
 
 async function fetchChartFeed(cc){
@@ -2439,79 +2629,220 @@ async function getChartPool(genre, market){
   const ccs = (document.getElementById('chartCountries').value || 'it,us,gb,de,fr,es,br,mx,nl,se')
     .split(',').map(s => s.trim().toLowerCase()).filter(s => /^[a-z]{2}$/.test(s));
   const excludeWords = document.getElementById('excludeKeywords').value.split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
-  const cand = [], seen = new Set();
+  const cand = [], seen = new Set(), seenArtist = new Map();
   for(const cc of ccs){
     for(const it of await fetchChartFeed(cc)){
       if(!it.genres.some(n => ap.test(n))) continue;
       if(excludeWords.some(w => it.name.toLowerCase().includes(w))) continue;
+      const mainArt = it.artist.split(/,|&| feat| ft\./i)[0].trim().toLowerCase();
+      if((seenArtist.get(mainArt) || 0) >= 2) continue;
       const k = `${it.name}|${it.artist}`.toLowerCase();
       if(seen.has(k)) continue;
       seen.add(k);
+      seenArtist.set(mainArt, (seenArtist.get(mainArt) || 0) + 1);
       cand.push(it);
     }
   }
   cand.sort((a, b) => a.rank - b.rank);
   const pool = [];
-  for(const it of cand.slice(0, 40)){
+  for(const it of cand.slice(0, 35)){
     try{ const t = await resolveChartTrack(it, genre, market); if(t) pool.push(t); }catch(e){}
     await sleepMs(60);
   }
   return pool;
 }
 
+async function getCuratorPlaylistPool(genre, market){
+  const excludeWords = document.getElementById('excludeKeywords').value
+    .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
+  const currentYear = new Date().getFullYear();
+  const keywords = getSpotifyGenreKeywords(genre);
+  const mainKw = keywords[0] || String(genre || '').trim();
+  if(!mainKw) return [];
+
+  const isMainstream = /^(pop|italian pop|hip hop|rap|latin|reggaeton|rock|r&b|dance pop)$/i.test(mainKw);
+  const searchQueries = isMainstream
+    ? [`Billboard ${mainKw} ${currentYear}`, `${mainKw} hits ${currentYear}`]
+    : [`${mainKw} ${currentYear}`, `top ${mainKw} ${currentYear}`];
+
+  const marketParam = /^[A-Z]{2}$/.test(market) ? `&market=${market}` : '';
+  const playlistIds = [];
+  const seenPl = new Set();
+
+  for(const sq of searchQueries){
+    if(playlistIds.length >= 4) break;
+    try{
+      const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent(sq)}&type=playlist&limit=10${marketParam}`);
+      const items = data?.playlists?.items || [];
+      for(const pl of items){
+        if(!pl || !pl.id || seenPl.has(pl.id)) continue;
+        // Esclude le playlist ufficiali di proprietà 'spotify' (bloccate dalle Web API)
+        if((pl.owner?.id || '').toLowerCase() === 'spotify') continue;
+        const total = pl.tracks?.total ?? pl.items?.total ?? 0;
+        if(total < 15) continue;
+        seenPl.add(pl.id);
+        playlistIds.push({ id: pl.id, name: pl.name || '' });
+        if(playlistIds.length >= 4) break;
+      }
+    }catch(e){}
+    await sleepMs(60);
+  }
+
+  const rawPool = [];
+  const seenUri = new Set();
+  const artistPoolCount = new Map();
+
+  for(const pl of playlistIds){
+    if(rawPool.length >= 80) break;
+    try{
+      let tData = null;
+      try{
+        tData = await spotifyFetch(`https://api.spotify.com/v1/playlists/${pl.id}/items?limit=40${marketParam}`);
+      }catch(e){
+        tData = await spotifyFetch(`https://api.spotify.com/v1/playlists/${pl.id}/tracks?limit=40${marketParam}`);
+      }
+      const rows = tData?.items || [];
+      for(const row of rows){
+        const tr = row?.track || row?.item;
+        if(!tr || !tr.uri || tr.is_local || seenUri.has(tr.uri)) continue;
+        const lowerTitle = (tr.name || '').toLowerCase();
+        if(excludeWords.some(w => lowerTitle.includes(w))) continue;
+        const formatted = formatTrackObj(tr, '', 'hit', genre);
+        if(!canUseArtist(formatted, artistPoolCount, 2)) continue;
+        seenUri.add(tr.uri);
+        markArtistUsed(formatted, artistPoolCount);
+        formatted.chart = `PL: ${pl.name.slice(0, 22)}`;
+        rawPool.push(formatted);
+      }
+    }catch(e){}
+    await sleepMs(70);
+  }
+
+  if(rawPool.length === 0) return [];
+  const allArtistIds = rawPool.flatMap(t => t.artistIds || []);
+  await fetchArtistsGenresBatch(allArtistIds);
+
+  const exactMatches = [];
+  const neutralMatches = [];
+  for(const t of rawPool){
+    const verdict = trackMatchesTargetGenre(t, genre);
+    if(verdict === 'match') exactMatches.push(t);
+    else if(verdict === 'neutral' || verdict === 'unknown') neutralMatches.push(t);
+  }
+  return exactMatches.length >= 10 ? exactMatches : [...exactMatches, ...neutralMatches];
+}
+
 async function getGenrePool(genre){
   const yearFilter = document.getElementById('hitYearFilter').value.trim();
   const market = document.getElementById('hitMarket').value.trim().toUpperCase();
+  const useCurators = document.getElementById('useCuratorPlaylists')?.checked ?? true;
+  const useCharts = document.getElementById('useCharts').checked;
   const excludeWords = document.getElementById('excludeKeywords').value
     .split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 
-  const cacheKey = `${genre.toLowerCase()}|${yearFilter}|${market}`;
+  const cacheKey = `${genre.toLowerCase()}|${yearFilter}|${market}|${useCurators ? '1' : '0'}|${useCharts ? '1' : '0'}`;
   if(genreTrackPoolCache.has(cacheKey)){
     return genreTrackPoolCache.get(cacheKey);
   }
 
-  if(document.getElementById('useCharts').checked){
+  let curatorPool = [];
+  if(useCurators){
+    try{
+      curatorPool = await getCuratorPlaylistPool(genre, market);
+      if(curatorPool.length >= 15){
+        genreTrackPoolCache.set(cacheKey, curatorPool);
+        return curatorPool;
+      }
+    }catch(e){ console.warn('Playlist curatori non disponibili, passo alla ricerca nativa', e); }
+  }
+
+  if(useCharts){
     try{
       const chartPool = await getChartPool(genre, market);
-      if(chartPool.length){ genreTrackPoolCache.set(cacheKey, chartPool); return chartPool; }
+      if(chartPool.length >= 8){
+        genreTrackPoolCache.set(cacheKey, chartPool);
+        return chartPool;
+      }
     }catch(e){ console.warn('Classifiche non disponibili, uso la ricerca Spotify per genere', e); }
   }
 
-  const pool = [];
-  const seen = new Set();
-  let queryParts = [`genre:"${spotifyGenreKeyword(genre)}"`];
-  if(yearFilter) queryParts.push(`year:${yearFilter}`);
-  const q = encodeURIComponent(queryParts.join(' '));
+  const rawPool = [];
+  const seenUri = new Set();
+  const artistPoolCount = new Map();
+  const keywords = getSpotifyGenreKeywords(genre);
   const marketParam = /^[A-Z]{2}$/.test(market) ? `&market=${market}` : '';
 
-  for(let offset=0; offset<50 && pool.length < 50; offset+=10){
-    const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${q}&type=track&limit=10&offset=${offset}${marketParam}`);
-    const items = data.tracks?.items || [];
-    if(items.length === 0) break;
-    for(const t of items){
-      if(seen.has(t.uri)) continue;
-      const lowerTitle = (t.name || '').toLowerCase();
-      if(excludeWords.some(w => lowerTitle.includes(w))) continue;
-      seen.add(t.uri);
-      pool.push(formatTrackObj(t, '', 'hit', genre));
+  for(const kw of keywords){
+    if(rawPool.length >= 90) break;
+    const queryParts = [`genre:"${kw}"`];
+    if(yearFilter) queryParts.push(`year:${yearFilter}`);
+    const q = encodeURIComponent(queryParts.join(' '));
+
+    for(let offset = 0; offset < 100 && rawPool.length < 90; offset += 50){
+      try{
+        const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${q}&type=track&limit=50&offset=${offset}${marketParam}`);
+        const items = data?.tracks?.items || [];
+        if(items.length === 0) break;
+        for(const t of items){
+          if(seenUri.has(t.uri)) continue;
+          const lowerTitle = (t.name || '').toLowerCase();
+          if(excludeWords.some(w => lowerTitle.includes(w))) continue;
+          const formatted = formatTrackObj(t, '', 'hit', genre);
+          // Max 2 tracce per artista già nel pool grezzo per avere alta varietà
+          if(!canUseArtist(formatted, artistPoolCount, 2)) continue;
+          seenUri.add(t.uri);
+          markArtistUsed(formatted, artistPoolCount);
+          rawPool.push(formatted);
+        }
+        if(items.length < 50) break;
+      }catch(e){ break; }
+      await sleepMs(60);
     }
-    if(items.length < 10) break;
-    await new Promise(r => setTimeout(r, 60));
   }
 
-  genreTrackPoolCache.set(cacheKey, pool);
-  return pool;
+  // Verifica reale dei generi degli artisti su Spotify (1 chiamata batch ogni 50 artisti)
+  const allArtistIds = rawPool.flatMap(t => t.artistIds || []);
+  await fetchArtistsGenresBatch(allArtistIds);
+
+  const exactMatches = [];
+  const neutralMatches = [];
+  for(const t of rawPool){
+    const verdict = trackMatchesTargetGenre(t, genre);
+    if(verdict === 'match') exactMatches.push(t);
+    else if(verdict === 'neutral' || verdict === 'unknown') neutralMatches.push(t);
+    // I 'reject' (generi incompatibili) vengono scartati definitivamente
+  }
+
+  const nativePool = exactMatches.length >= 10 ? exactMatches : [...exactMatches, ...neutralMatches];
+  const mergedPool = [];
+  const mergedSeen = new Set();
+  for(const t of [...curatorPool, ...nativePool]){
+    if(mergedSeen.has(t.uri)) continue;
+    mergedSeen.add(t.uri);
+    mergedPool.push(t);
+  }
+  genreTrackPoolCache.set(cacheKey, mergedPool);
+  return mergedPool;
 }
 
-async function sampleHitsFromGenre(genre, count, excludedUris){
+async function sampleHitsFromGenre(genre, count, excludedUris, artistUsageMap = null, maxPerArtist = 1){
   const basePool = await getGenrePool(genre);
   const available = basePool.filter(t => !excludedUris.has(t.uri));
   const copy = [...available];
-  for(let i=copy.length-1;i>0;i--){
-    const j = Math.floor(Math.random()*(i+1));
-    [copy[i],copy[j]] = [copy[j],copy[i]];
+  for(let i = copy.length - 1; i > 0; i--){
+    const j = Math.floor(Math.random() * (i + 1));
+    [copy[i], copy[j]] = [copy[j], copy[i]];
   }
-  return copy.slice(0, count);
+  if(!artistUsageMap) return copy.slice(0, count);
+
+  const picked = [];
+  for(const t of copy){
+    if(picked.length >= count) break;
+    if(!canUseArtist(t, artistUsageMap, maxPerArtist)) continue;
+    markArtistUsed(t, artistUsageMap);
+    picked.push(t);
+  }
+  return picked;
 }
 
 function interleaveSmartGlobal(catalogList, hitList){
@@ -2562,9 +2893,13 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
   progBar.style.width = '2%';
 
   const seenUri = new Set();
+  const hitArtistUsage = new Map();
   let hitsTotal = 0;
   const hitCapRaw = parseInt(document.getElementById('hitCap').value, 10);
   const hitCap = isNaN(hitCapRaw) ? 9999 : hitCapRaw;
+  const estimatedHits = Math.min(upcList.length * famousPerRelease, hitCap);
+  const estimatedTotal = upcList.length + estimatedHits;
+  const maxHitsPerArtist = resolveMaxPerArtist(estimatedTotal);
   const combined = [];
   const allCatalogGlobal = [];
   const allHitsGlobal = [];
@@ -2609,6 +2944,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
           seenUri.add(t.uri);
           t.isrc = normCode;
           if(primaryGenre && !t.sourceGenre) t.sourceGenre = primaryGenre;
+          markArtistUsed(t, hitArtistUsage);
           return true;
         });
 
@@ -2625,7 +2961,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
               progText.textContent = `[${i+1}/${upcList.length}] "${releaseName}" → campiono genere "${genre}"...`;
               const need = Math.min(famousPerRelease - famousTracks.length, hitCap - hitsTotal);
               if(need <= 0) break;
-              const sampled = await sampleHitsFromGenre(genre, need, seenUri);
+              const sampled = await sampleHitsFromGenre(genre, need, seenUri, hitArtistUsage, maxHitsPerArtist);
               for(const t of sampled){
                 famousTracks.push(t); hitsTotal++;
                 seenUri.add(t.uri);
@@ -2675,9 +3011,10 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
       renderReleaseChecklist();
     }
 
-    builtTracks = mixOrder === 'smart-global'
+    const rawBuilt = mixOrder === 'smart-global'
       ? interleaveSmartGlobal(allCatalogGlobal, allHitsGlobal)
       : combined;
+    builtTracks = separateAdjacentSameArtist(rawBuilt);
 
     renderPreview();
     refreshCoverPromptWithNewVariant();
@@ -2685,7 +3022,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
     if(builtTracks.length === 0){
       addMsg(msgsBox, 'Nessun brano trovato: verifica i codici ISRC inseriti.', 'warn');
     } else {
-      addMsg(msgsBox, `Scaletta pronta: ${builtTracks.length} brani totali.`, 'ok');
+      addMsg(msgsBox, `Scaletta pronta: ${builtTracks.length} brani totali (limite applicato: max ${maxHitsPerArtist} per artista).`, 'ok');
     }
   }catch(e){
     console.error(e);
@@ -2817,7 +3154,10 @@ document.getElementById('trackList').addEventListener('click', async (e) => {
     if(!current || !current.sourceGenre) return;
     btn.disabled = true;
     const usedUris = new Set(builtTracks.map(t => t.uri));
-    const replacement = await sampleHitsFromGenre(current.sourceGenre, 1, usedUris);
+    const rerollArtistMap = new Map();
+    builtTracks.forEach((t, i) => { if(i !== idx) markArtistUsed(t, rerollArtistMap); });
+    const maxHitsPerArtist = resolveMaxPerArtist(builtTracks.length);
+    const replacement = await sampleHitsFromGenre(current.sourceGenre, 1, usedUris, rerollArtistMap, maxHitsPerArtist);
     if(replacement.length > 0){
       builtTracks[idx] = replacement[0];
       renderPreview();
