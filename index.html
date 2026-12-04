@@ -2195,12 +2195,28 @@ function formatTrackObj(t, albumCoverFallback, kind, sourceGenre='', isrcCode=''
   };
 }
 
+function formatIsrcWithHyphens(raw){
+  const clean = normalizeIsrcKey(raw);
+  if(clean.length !== 12) return clean;
+  return `${clean.slice(0, 2)}-${clean.slice(2, 5)}-${clean.slice(5, 7)}-${clean.slice(7, 12)}`;
+}
+
 async function trackFromIsrc(isrc){
-  const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent('isrc:'+isrc)}&type=track&limit=5`);
-  const items = data.tracks?.items || [];
+  const clean = normalizeIsrcKey(isrc);
+  const hyphenated = formatIsrcWithHyphens(clean);
+  const candidates = (hyphenated && hyphenated !== clean) ? [clean, hyphenated] : [clean];
+
+  let items = [];
+  for(const candidate of candidates){
+    if(!candidate) continue;
+    const data = await spotifyFetch(`https://api.spotify.com/v1/search?q=${encodeURIComponent('isrc:' + candidate)}&type=track&limit=5`);
+    items = data?.tracks?.items || [];
+    if(items.length > 0) break; // Trovato: esce subito senza cercare l'altro formato (zero doppioni)
+  }
+
   if(items.length === 0) return { tracks: [], found:false, totalTracks: 0 };
   const t = items[0];
-  const track = formatTrackObj(t, '', 'catalog', '', isrc);
+  const track = formatTrackObj(t, '', 'catalog', '', clean || isrc);
   const artistIds = [...new Set((t.artists || []).map(a => a.id).filter(Boolean))].slice(0, 3);
   const primaryArtistName = (t.artists || []).map(a => a.name).join(', ');
   return {
