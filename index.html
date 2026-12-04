@@ -750,6 +750,10 @@
           <label for="hitCap">Massimo hit totali in scaletta</label>
           <input type="number" id="hitCap" value="30" min="0" max="300">
         </div>
+        <div>
+          <label for="minHitPopularity" title="Indice Spotify 0-100: 55+ garantisce brani esca molto famosi (centinaia di migliaia / milioni di stream)">Popolarità minima Hit (0-100)</label>
+          <input type="number" id="minHitPopularity" value="55" min="0" max="95">
+        </div>
         <div style="flex:1.4;">
           <label for="maxHitsPerArtist">Max brani per stesso artista</label>
           <select id="maxHitsPerArtist">
@@ -2212,6 +2216,7 @@ function formatTrackObj(t, albumCoverFallback, kind, sourceGenre='', isrcCode=''
     kind,
     cover,
     duration_ms: t.duration_ms || 0,
+    popularity: typeof t.popularity === 'number' ? t.popularity : 0,
     external_url: t.external_urls?.spotify || '#',
     sourceGenre,
     isrc: isrcCode || t.external_ids?.isrc || ''
@@ -2701,10 +2706,29 @@ function separateAdjacentSameArtist(tracks){
   return arr;
 }
 
-function canUseArtist(track, artistUsageMap, maxPerArtist){
+function blockArtistKeys(trackOrArtistStr, blockedSet){
+  if(!blockedSet || !trackOrArtistStr) return;
+  if(typeof trackOrArtistStr === 'string'){
+    const parts = trackOrArtistStr.split(/,|&|\bfeat\.?\b|\bft\.?\b/i).map(s => s.trim().toLowerCase()).filter(Boolean);
+    parts.forEach(name => blockedSet.add('name:' + name));
+    return;
+  }
+  for(const k of getTrackArtistKeys(trackOrArtistStr)){
+    blockedSet.add(k);
+  }
+}
+
+function canUseArtist(track, artistUsageMap, maxPerArtist, blockedArtistsSet = null){
   const keys = getTrackArtistKeys(track);
-  for(const k of keys){
-    if((artistUsageMap.get(k) || 0) >= maxPerArtist) return false;
+  if(blockedArtistsSet && blockedArtistsSet.size > 0){
+    for(const k of keys){
+      if(blockedArtistsSet.has(k)) return false;
+    }
+  }
+  if(artistUsageMap){
+    for(const k of keys){
+      if((artistUsageMap.get(k) || 0) >= maxPerArtist) return false;
+    }
   }
   return true;
 }
@@ -2951,25 +2975,31 @@ async function getGenrePool(genre){
     mergedSeen.add(t.uri);
     mergedPool.push(t);
   }
+  mergedPool.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
   genreTrackPoolCache.set(cacheKey, mergedPool);
   return mergedPool;
 }
 
-async function sampleHitsFromGenre(genre, count, excludedUris, artistUsageMap = null, maxPerArtist = 1){
+async function sampleHitsFromGenre(genre, count, excludedUris, artistUsageMap = null, maxPerArtist = 1, blockedArtistsSet = null){
   const basePool = await getGenrePool(genre);
+  const minPop = Math.max(0, Math.min(95, parseInt(document.getElementById('minHitPopularity')?.value, 10) || 55));
   const available = basePool.filter(t => !excludedUris.has(t.uri));
-  const copy = [...available];
-  for(let i = copy.length - 1; i > 0; i--){
-    const j = Math.floor(Math.random() * (i + 1));
-    [copy[i], copy[j]] = [copy[j], copy[i]];
-  }
-  if(!artistUsageMap) return copy.slice(0, count);
 
+  // Separa i brani "esca" super famosi (popularity >= minPop) dal resto
+  const famousTier = available.filter(t => (t.popularity || 0) >= minPop);
+  const fallbackTier = available.filter(t => (t.popularity || 0) < minPop);
+
+  // Ordina i brani famosi per popolarità decrescente con lieve variazione casuale per non creare scalette identiche
+  famousTier.sort((a, b) => ((b.popularity || 0) - (a.popularity || 0)) + (Math.random() * 14 - 7));
+  // Il fallback resta ordinato rigorosamente dai più ascoltati in giù
+  fallbackTier.sort((a, b) => (b.popularity || 0) - (a.popularity || 0));
+
+  const orderedCandidates = [...famousTier, ...fallbackTier];
   const picked = [];
-  for(const t of copy){
+  for(const t of orderedCandidates){
     if(picked.length >= count) break;
-    if(!canUseArtist(t, artistUsageMap, maxPerArtist)) continue;
-    markArtistUsed(t, artistUsageMap);
+    if(!canUseArtist(t, artistUsageMap, maxPerArtist, blockedArtistsSet)) continue;
+    if(artistUsageMap) markArtistUsed(t, artistUsageMap);
     picked.push(t);
   }
   return picked;
@@ -3024,6 +3054,13 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
 
   const seenUri = new Set();
   const hitArtistUsage = new Map();
+  const blockedCatalogArtists = new Set();
+  // Pre-blocca tutti gli artisti del catalogo presenti in coda, così nessuna Hit potrà mai duplicarli
+  upcList.forEach(rawC => {
+    const cleanC = normalizeIsrcKey(rawC);
+    const entry = catalogData.find(x => x.code === rawC.trim()) || catalogData.find(x => normalizeIsrcKey(x.isrc || x.code) === cleanC);
+    if(entry && entry.artist) blockArtistKeys(entry.artist, blockedCatalogArtists);
+  });
   let hitsTotal = 0;
   const hitCapRaw = parseInt(document.getElementById('hitCap').value, 10);
   const hitCap = isNaN(hitCapRaw) ? 9999 : hitCapRaw;
@@ -3074,6 +3111,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
           seenUri.add(t.uri);
           t.isrc = normCode;
           if(primaryGenre && !t.sourceGenre) t.sourceGenre = primaryGenre;
+          blockArtistKeys(t, blockedCatalogArtists);
           markArtistUsed(t, hitArtistUsage);
           return true;
         });
@@ -3091,7 +3129,7 @@ document.getElementById('buildBtn').addEventListener('click', async () => {
               progText.textContent = `[${i+1}/${upcList.length}] "${releaseName}" → campiono genere "${genre}"...`;
               const need = Math.min(famousPerRelease - famousTracks.length, hitCap - hitsTotal);
               if(need <= 0) break;
-              const sampled = await sampleHitsFromGenre(genre, need, seenUri, hitArtistUsage, maxHitsPerArtist);
+              const sampled = await sampleHitsFromGenre(genre, need, seenUri, hitArtistUsage, maxHitsPerArtist, blockedCatalogArtists);
               for(const t of sampled){
                 famousTracks.push(t); hitsTotal++;
                 seenUri.add(t.uri);
@@ -3207,7 +3245,8 @@ function renderPreview(){
 
     const stampClass = t.kind === 'hit' ? 'hit' : (t.kind === 'manual' ? 'manual' : 'catalog');
     const stampLabel = t.kind === 'hit' ? 'HIT' : (t.kind === 'manual' ? 'MANUALE' : 'CATALOGO');
-    const genreHint = (t.sourceGenre ? ` · ${escapeHtml(t.sourceGenre)}` : '') + (t.chart ? ` · classifica ${escapeHtml(t.chart)}` : '');
+    const popHint = (t.kind === 'hit' && t.popularity > 0) ? ` · ★ ${t.popularity}` : '';
+    const genreHint = (t.sourceGenre ? ` · ${escapeHtml(t.sourceGenre)}` : '') + (t.chart ? ` · classifica ${escapeHtml(t.chart)}` : '') + popHint;
     const usageHtml = (t.kind === 'catalog' && t.isrc) ? buildUsageBadgeHtml(t.isrc) : '';
 
     row.innerHTML = `
@@ -3288,9 +3327,13 @@ document.getElementById('trackList').addEventListener('click', async (e) => {
     btn.disabled = true;
     const usedUris = new Set(builtTracks.map(t => t.uri));
     const rerollArtistMap = new Map();
-    builtTracks.forEach((t, i) => { if(i !== idx) markArtistUsed(t, rerollArtistMap); });
+    const rerollBlockedCatalog = new Set();
+    builtTracks.forEach((t, i) => {
+      if(t.kind === 'catalog') blockArtistKeys(t, rerollBlockedCatalog);
+      if(i !== idx) markArtistUsed(t, rerollArtistMap);
+    });
     const maxHitsPerArtist = resolveMaxPerArtist(builtTracks.length);
-    const replacement = await sampleHitsFromGenre(current.sourceGenre, 1, usedUris, rerollArtistMap, maxHitsPerArtist);
+    const replacement = await sampleHitsFromGenre(current.sourceGenre, 1, usedUris, rerollArtistMap, maxHitsPerArtist, rerollBlockedCatalog);
     if(replacement.length > 0){
       builtTracks[idx] = replacement[0];
       renderPreview();
